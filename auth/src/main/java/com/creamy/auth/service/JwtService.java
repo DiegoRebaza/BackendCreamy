@@ -21,11 +21,16 @@ public class JwtService {
     }
 
     public String generateToken(String email) {
+        return generateToken(email, "USER");
+    }
+
+    public String generateToken(String email, String role) {
         Date ahora = new Date();
         Date expiration = new Date(ahora.getTime() + 1000 * 60 * 60); // 1 hora
 
         return Jwts.builder()
                 .subject(email)
+                .claim("role", role)
                 .issuedAt(ahora)
                 .expiration(expiration)
                 .signWith(getKey(), Jwts.SIG.HS512)
@@ -47,6 +52,21 @@ public class JwtService {
         }
     }
 
+    public String getRoleFromToken(String token) {
+        if (token == null || token.isBlank()) return null;
+        String jwt = token.startsWith("Bearer ") ? token.substring(7) : token;
+        try {
+            return Jwts.parser()
+                    .verifyWith(getKey())
+                    .build()
+                    .parseSignedClaims(jwt)
+                    .getPayload()
+                    .get("role", String.class);
+        } catch (JwtException | IllegalArgumentException e) {
+            return null;
+        }
+    }
+
     public boolean isValid(String token) {
         if (token == null || token.isBlank()) return false;
         String jwt = token.startsWith("Bearer ") ? token.substring(7) : token;
@@ -57,6 +77,4 @@ public class JwtService {
             return false;
         }
     }
-
-    
 }

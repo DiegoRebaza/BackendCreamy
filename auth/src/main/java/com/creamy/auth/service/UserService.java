@@ -4,6 +4,10 @@ import com.creamy.auth.model.User;
 import com.creamy.auth.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+
+import java.util.HashMap;
+import java.util.Map;
+
 @Service
 @RequiredArgsConstructor
 public class UserService {
@@ -12,32 +16,35 @@ public class UserService {
     private final JwtService jwtService;
     private final HashService hashService;
 
-    public String login(String email, String password) {
-        User user = userRepository.findByEmail(email);
+    public Map<String, String> login(String email, String password) {
+        if (email == null || password == null) return null;
+
+        User user = userRepository.findByEmail(email.trim().toLowerCase());
         if (user == null) return null;
 
         String hashedInput = hashService.sha1(password);
         if (!hashedInput.equals(user.getPassword())) return null;
-        return jwtService.generateToken(email);
-    }
 
-    public String getRole(String email) {
-        User user = userRepository.findByEmail(email);
-        return user != null ? user.getRole() : null;
+        String role = (user.getRole() != null && !user.getRole().isBlank()) ? user.getRole() : "USER";
+        String token = jwtService.generateToken(user.getEmail(), role);
+
+        Map<String, String> datos = new HashMap<>();
+        datos.put("token", token);
+        datos.put("role", role);
+        return datos;
     }
 
     public String register(String email, String password) {
-        User existing = userRepository.findByEmail(email);
+        String correoLimpio = email.trim().toLowerCase();
+        User existing = userRepository.findByEmail(correoLimpio);
         if (existing != null) return "El usuario ya existe";
 
         User user = new User();
-        user.setEmail(email);
+        user.setEmail(correoLimpio);
         user.setPassword(hashService.sha1(password));
         user.setRole("USER");
         userRepository.save(user);
 
         return "Usuario creado exitosamente";
     }
-
-
 }
