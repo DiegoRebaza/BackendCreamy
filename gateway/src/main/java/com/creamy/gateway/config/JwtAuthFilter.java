@@ -69,10 +69,12 @@ public class JwtAuthFilter extends AbstractGatewayFilterFactory<JwtAuthFilter.Co
                 if (requiereAdmin(path, method) && !esAdmin) {
                     return responderError(exchange, HttpStatus.FORBIDDEN, "Acceso denegado: requiere rol admin");
                 }
-                // Un cliente solo puede ver sus propias compras
-                if (!esAdmin && path.startsWith("/compras/usuario/")) {
+                // Un cliente solo puede ver sus propias compras y encargos
+                String prefijoUsuario = path.startsWith("/compras/usuario/") ? "/compras/usuario/"
+                        : path.startsWith("/compras/encargos/usuario/") ? "/compras/encargos/usuario/" : null;
+                if (!esAdmin && prefijoUsuario != null) {
                     String emailRuta = java.net.URLDecoder.decode(
-                            path.substring("/compras/usuario/".length()), StandardCharsets.UTF_8);
+                            path.substring(prefijoUsuario.length()), StandardCharsets.UTF_8);
                     if (email == null || !email.equalsIgnoreCase(emailRuta)) {
                         return responderError(exchange, HttpStatus.FORBIDDEN, "Solo puedes ver tus propias compras");
                     }
@@ -109,6 +111,9 @@ public class JwtAuthFilter extends AbstractGatewayFilterFactory<JwtAuthFilter.Co
         // Pedidos: listar todos, cambiar estado o eliminar
         if (path.equals("/compras") && method == HttpMethod.GET) return true;
         if (path.matches("/compras/\\d+") && method != HttpMethod.GET) return true;
+        // Encargos: el admin ve todos, cambia su estado o los elimina (el cliente ve los suyos)
+        if (path.equals("/compras/encargos") && method == HttpMethod.GET) return true;
+        if (path.matches("/compras/encargos/\\d+")) return true;
         // Blog: cualquiera lo lee, solo el admin publica, edita o elimina
         if (path.startsWith("/contenido/blogs") && method != HttpMethod.GET) return true;
         // Mensajes del formulario de contacto: solo el admin los lee

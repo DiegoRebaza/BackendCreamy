@@ -142,9 +142,41 @@ public class CompraService {
     }
 
     // --- ENCARGOS ---
+    public static final List<String> ESTADOS_ENCARGO = List.of(
+            "Pendiente", "Confirmado", "En preparación", "Listo para retiro", "Entregado", "Cancelado");
+
     @Transactional
     public Encargo crearEncargo(Encargo encargo) {
+        encargo.setId(null);
+        encargo.setEstado("Pendiente");
+        encargo.setCreado(java.time.LocalDateTime.now());
+        if (encargo.getCorreo() != null) {
+            String correo = encargo.getCorreo().trim().toLowerCase();
+            encargo.setCorreo(correo.isEmpty() ? null : correo);
+        }
         return encargoRepository.save(encargo);
+    }
+
+    @Transactional
+    public Encargo actualizarEncargo(Long id, Map<String, Object> campos) {
+        Encargo encargo = obtenerEncargoPorId(id);
+        if (campos.containsKey("estado")) {
+            String estado = String.valueOf(campos.get("estado"));
+            if (!ESTADOS_ENCARGO.contains(estado)) {
+                throw new BadRequestException("Estado no válido. Usa uno de: " + String.join(", ", ESTADOS_ENCARGO));
+            }
+            encargo.setEstado(estado);
+        }
+        return encargoRepository.save(encargo);
+    }
+
+    @Transactional
+    public void eliminarEncargo(Long id) {
+        encargoRepository.delete(obtenerEncargoPorId(id));
+    }
+
+    public List<Encargo> listarEncargosPorUsuario(String email) {
+        return encargoRepository.findByCorreoIgnoreCaseOrderByCreadoDesc(email);
     }
 
     public List<Encargo> listarTodosLosEncargos() {

@@ -87,8 +87,36 @@ public class CompraController {
 
     // --- ENCARGOS ---
     @PostMapping("/encargos")
-    public EntityModel<Encargo> crearEncargo(@Valid @RequestBody Encargo encargo) {
+    public EntityModel<Encargo> crearEncargo(
+            @RequestHeader(value = "X-User-Email", required = false) String emailToken,
+            @RequestHeader(value = "X-User-Role", required = false) String rol,
+            @Valid @RequestBody Encargo encargo) {
+        // Igual que en los pedidos: el encargo de un cliente queda siempre a su nombre
+        boolean esAdmin = rol != null && rol.equalsIgnoreCase("admin");
+        if (!esAdmin && emailToken != null && !emailToken.isBlank()) {
+            encargo.setCorreo(emailToken);
+        }
         return toEncargoModel(compraService.crearEncargo(encargo));
+    }
+
+    @PatchMapping("/encargos/{id}")
+    public EntityModel<Encargo> actualizarEncargo(@PathVariable Long id, @RequestBody Map<String, Object> campos) {
+        return toEncargoModel(compraService.actualizarEncargo(id, campos));
+    }
+
+    @DeleteMapping("/encargos/{id}")
+    public ResponseEntity<Void> eliminarEncargo(@PathVariable Long id) {
+        compraService.eliminarEncargo(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/encargos/usuario/{email}")
+    public CollectionModel<EntityModel<Encargo>> listarEncargosPorUsuario(@PathVariable String email) {
+        List<EntityModel<Encargo>> lista = compraService.listarEncargosPorUsuario(email).stream()
+                .map(this::toEncargoModel)
+                .toList();
+        return CollectionModel.of(lista,
+                linkTo(methodOn(CompraController.class).listarEncargosPorUsuario(email)).withSelfRel());
     }
 
     @GetMapping("/encargos")
