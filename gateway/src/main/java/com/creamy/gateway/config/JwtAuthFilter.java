@@ -64,10 +64,17 @@ public class JwtAuthFilter extends AbstractGatewayFilterFactory<JwtAuthFilter.Co
                     role = claims.get("rol", String.class);
                 }
 
-                // 3. Validar permisos de administrador para gestionar productos
-                if (path.startsWith("/productos") && method != HttpMethod.GET) {
-                    if (role == null || !role.equalsIgnoreCase("admin")) {
-                        return responderError(exchange, HttpStatus.FORBIDDEN, "Acceso denegado: requiere rol admin");
+                // 3. Validar permisos de administrador
+                boolean esAdmin = role != null && role.equalsIgnoreCase("admin");
+                if (requiereAdmin(path, method) && !esAdmin) {
+                    return responderError(exchange, HttpStatus.FORBIDDEN, "Acceso denegado: requiere rol admin");
+                }
+                // Un cliente solo puede ver sus propias compras
+                if (!esAdmin && path.startsWith("/compras/usuario/")) {
+                    String emailRuta = java.net.URLDecoder.decode(
+                            path.substring("/compras/usuario/".length()), StandardCharsets.UTF_8);
+                    if (email == null || !email.equalsIgnoreCase(emailRuta)) {
+                        return responderError(exchange, HttpStatus.FORBIDDEN, "Solo puedes ver tus propias compras");
                     }
                 }
 
@@ -86,11 +93,22 @@ public class JwtAuthFilter extends AbstractGatewayFilterFactory<JwtAuthFilter.Co
     }
 
     private boolean esRutaPublica(String path, HttpMethod method) {
-        if (path.startsWith("/auth/")) return true;
+        if (path.equals("/auth/login") || path.equals("/auth/register")) return true;
         if (path.startsWith("/productos") && method == HttpMethod.GET) return true;
         if (path.startsWith("/contenido/blogs") && method == HttpMethod.GET) return true;
         if (path.equals("/contenido/contacto") && method == HttpMethod.POST) return true;
         if (path.startsWith("/v3/api-docs") || path.startsWith("/swagger-ui")) return true;
+        return false;
+    }
+
+    private boolean requiereAdmin(String path, HttpMethod method) {
+        // Catálogo: cualquiera lo lee, solo el admin lo modifica
+        if (path.startsWith("/productos") && method != HttpMethod.GET) return true;
+        // Gestión de usuarios
+        if (path.startsWith("/auth/usuarios")) return true;
+        // Pedidos: listar todos, cambiar estado o eliminar
+        if (path.equals("/compras") && method == HttpMethod.GET) return true;
+        if (path.matches("/compras/\\d+") && method != HttpMethod.GET) return true;
         return false;
     }
 

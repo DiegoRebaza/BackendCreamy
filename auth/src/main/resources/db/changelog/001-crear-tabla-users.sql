@@ -1,5 +1,6 @@
 --liquibase formatted sql
 
+DROP TABLE IF EXISTS users;
 -- changeset bravatta:1 labels:seed comment: Crear table users
 CREATE TABLE users (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,

@@ -1,63 +1,89 @@
-# Backend Pastelería — microservicios
+# Creamy · Backend
+
+API de la pastelería Creamy, construida con microservicios. El frontend está en [PagPasteleriaReact](https://github.com/anjaraz23/PagPasteleriaReact).
+
+## Tecnologías
+
+Java 21 · Spring Boot 4 · Spring Cloud Gateway · MySQL 8 · Liquibase · JWT · Swagger (springdoc) · Docker
 
 ## Arquitectura
 
-| Servicio    | Puerto | Base de datos   | Rol |
-|-------------|--------|-----------------|-----|
-| `gateway`   | 8080   | —               | Punto de entrada único del front, CORS, enrutamiento |
-| `auth`      | 9080   | `bd_auth`       | Registro, login, JWT (access + refresh), usuarios |
-| `producto`  | 9081   | `bd_producto`   | Catálogo, categorías, stock |
-| `compra`    | 9082   | `bd_compra`     | Checkout, historial de compras, reservas |
-| `contenido` | 9083   | `bd_contenido`  | Blog y mensajes de contacto |
+```
+Front ──▶ gateway :8080 ──▶ auth      :9080  (bd_users)      usuarios, login, JWT
+             (valida JWT   ├─▶ producto  :9081  (bd_productos)  catálogo, stock, divisas ──▶ mindicador.cl
+              y el rol)    ├─▶ compra    :9082  (bd_compras)    pedidos y encargos ──▶ producto (stock)
+                           └─▶ contenido :9083  (bd_contenido)  blog y contacto
+```
 
-Rutas del gateway:
+- El front solo habla con el **gateway**. El gateway valida el token y el rol, y pasa el usuario a cada servicio en las cabeceras `X-User-Email` y `X-User-Role`.
+- Cada servicio tiene su propia base de datos. **Liquibase** crea las tablas y los datos iniciales al arrancar.
+- `compra` llama directamente a `producto` para descontar y reponer stock.
+- `producto` consume la **API externa [mindicador.cl](https://mindicador.cl)**: valor del dólar, el euro y la UF, guardado en memoria durante 1 hora.
 
-- `/auth/**`, `/usuarios/**` → auth
-- `/productos/**`, `/categorias/**` → producto
-- `/compras/**`, `/reservas/**` → compra
-- `/blog/**`, `/contacto/**` → contenido
+## Endpoints principales
 
-## Orden de arranque
+| Servicio | Ruta | Acceso |
+|---|---|---|
+| auth | `POST /auth/register`, `POST /auth/login` | Público |
+| auth | `GET/POST /auth/usuarios`, `PUT/DELETE /auth/usuarios/{id}` | Admin |
+| producto | `GET /productos`, `/productos/{id}`, `/productos/categoria/{c}` | Público |
+| producto | `GET /productos/divisas` (API externa) | Público |
+| producto | `POST /productos`, `PATCH/DELETE /productos/{id}`, `POST /productos/restablecer` | Admin |
+| compra | `POST /compras` · `GET /compras/usuario/{email}` | Cliente (solo sus compras) |
+| compra | `GET /compras`, `PATCH/DELETE /compras/{id}` | Admin |
+| compra | `POST /compras/encargos` | Cliente |
+| contenido | `GET /contenido/blogs`, `POST /contenido/contacto` | Público |
 
-1. MySQL corriendo en `localhost:3306`
-2. `auth`, `producto`, `contenido` (cualquier orden)
-3. `compra` (necesita `producto`)
-4. `gateway`
+Documentación completa en Swagger: `http://localhost:8080/swagger-ui.html` (centraliza los 4 servicios).
 
-## Variables de entorno (todas tienen valor por defecto para desarrollo local)
+## Cómo ejecutarlo en local
 
-| Variable | Usada por | Por defecto | Nota |
-|---|---|---|---|
-| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` | auth, producto, compra, contenido | localhost, 3306, root, root | Cambiar la clave en AWS |
-| `DB_NAME` | cada servicio | `bd_<servicio>` | |
-| `JWT_SECRET` | auth, producto, compra, contenido | secreto de desarrollo | **Debe ser idéntico en los 4**. Mínimo 32 caracteres |
-| `INTERNAL_API_KEY` | producto, compra | clave de desarrollo | **Debe ser idéntica en ambos** |
-| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | auth | admin@pasteleria.cl / Admin12345! | **Cambiar antes de AWS** |
-| `PRODUCTO_URL` | compra, gateway | http://localhost:9081 | |
-| `AUTH_URL`, `COMPRA_URL`, `CONTENIDO_URL` | gateway | http://localhost:908x | |
-| `CORS_ORIGINS` | gateway | http://localhost:5173,http://localhost:3000 | Dominio del front en AWS |
+Requisitos: JDK 21 y MySQL en `localhost:3306` (usuario `root` sin contraseña; las bases se crean solas).
 
+```bat
+build.bat
+```
 
-## Swagger de cada servicio (para la defensa)
+Abre una ventana por servicio. También se puede levantar cada uno por separado con `mvnw spring-boot:run` dentro de su carpeta. Arranca primero `producto` y después `compra`.
 
-- auth: http://localhost:9080/doc/swagger-ui.html
-- producto: http://localhost:9081/doc/swagger-ui.html
-- compra: http://localhost:9082/doc/swagger-ui.html
-- contenido: http://localhost:9083/doc/swagger-ui.html
+Usuario administrador inicial: `admincreamy@gmail.com` / `admin123`. **Cámbialo en producción.**
 
-## Seguridad: qué decir en la defensa
+## Con Docker (todo junto, incluido el front)
 
-- Contraseñas con BCrypt; el rol nunca viene del cliente (registro público = CLIENTE).
-- JWT firmado (HS256) con access token de 30 min y refresh token de 7 días; el refresh no sirve para acceder a recursos.
-- Cada microservicio verifica el JWT por sí mismo (no depende solo del gateway).
-- Rutas de administración exigen rol ADMIN; las de usuario, token válido.
-- Datos de tarjeta: se validan (Luhn, vencimiento, CVV) y se descartan; solo se guardan titular y últimos 4 dígitos.
-- Los precios y totales los calcula el backend; el front no puede alterarlos.
-- Stock con descuento atómico en una sola sentencia SQL, todo o nada.
-- `/internal/**` protegido con clave compartida y no expuesto por el gateway.
+```bash
+cp .env.example .env      # define MYSQL_ROOT_PASSWORD, JWT_SECRET y PUBLIC_URL
+docker compose up -d --build
+```
 
-## Límites conocidos
+Levanta MySQL, los 5 servicios del backend y el front en el puerto 80. Necesita el repo del front clonado al lado de este. La guía para subirlo a AWS está en [DESPLIEGUE-AWS.md](DESPLIEGUE-AWS.md).
 
-- No hay transacción distribuida entre compra y producto (se compensa reponiendo stock; un patrón Saga sería lo ideal).
-- Los refresh tokens no se pueden revocar antes de expirar (no hay lista de tokens en base de datos).
-- El pago está simulado; en un caso real se integraría Webpay u otra pasarela.
+## Configuración
+
+Todo se configura con variables de entorno, que tienen valores por defecto para desarrollo local:
+
+| Variable | Uso |
+|---|---|
+| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD` | Conexión a MySQL |
+| `JWT_SECRET` | Firma de los tokens. **Debe ser igual en auth y gateway** |
+| `AUTH_URL`, `PRODUCTO_URL`, `COMPRA_URL`, `CONTENIDO_URL` | Direcciones de los servicios (gateway y compra) |
+| `FRONTEND_URL` | Origen permitido por CORS en el gateway |
+
+La lista completa está en [DESPLIEGUE-AWS.md](DESPLIEGUE-AWS.md#variables-de-entorno-de-los-microservicios).
+
+## Seguridad
+
+- Token JWT firmado (HS512) con el rol del usuario y 1 hora de validez.
+- Las rutas de gestión exigen rol admin y un cliente solo ve sus propias compras.
+- El backend recalcula los totales y asocia cada pedido al usuario del token.
+- El stock se descuenta con una sola operación en la base de datos, que nunca lo deja negativo.
+- De la tarjeta solo se guardan los últimos 4 dígitos (el pago es simulado).
+
+## Limitaciones conocidas
+
+- Las contraseñas usan SHA-1 sin salt. Lo recomendable es BCrypt.
+- No hay transacción distribuida entre `compra` y `producto`: si un pedido falla después de descontar el stock, se repone.
+- El pago y los correos de confirmación son simulados.
+
+## Equipo
+
+Diego Rebaza · Antonia Jara

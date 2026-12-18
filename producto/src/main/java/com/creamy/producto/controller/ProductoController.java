@@ -1,5 +1,7 @@
 package com.creamy.producto.controller;
 
+import com.creamy.producto.externo.DivisaService;
+import com.creamy.producto.externo.Divisas;
 import com.creamy.producto.model.Producto;
 import com.creamy.producto.service.ProductoService;
 import jakarta.validation.Valid;
@@ -20,6 +22,7 @@ import static org.springframework.hateoas.server.mvc.WebMvcLinkBuilder.*;
 public class ProductoController {
 
     private final ProductoService productoService;
+    private final DivisaService divisaService;
 
     private EntityModel<Producto> toModel(Producto p) {
         EntityModel<Producto> model = EntityModel.of(p,
@@ -40,6 +43,12 @@ public class ProductoController {
                 .toList();
         return CollectionModel.of(lista,
                 linkTo(methodOn(ProductoController.class).listarTodos()).withSelfRel());
+    }
+
+    /** API externa: valor del dólar, euro y UF en pesos (mindicador.cl), para mostrar precios de referencia. */
+    @GetMapping("/divisas")
+    public Divisas divisas() {
+        return divisaService.obtener();
     }
 
     @GetMapping("/{id}")
@@ -74,6 +83,19 @@ public class ProductoController {
                 .toList();
         return CollectionModel.of(lista,
                 linkTo(methodOn(ProductoController.class).listarTodos()).withRel("productos"));
+    }
+
+    // Uso interno del servicio de compras (el gateway exige admin para POST /productos/**)
+    @PostMapping("/stock/descontar")
+    public ResponseEntity<Void> descontarStock(@RequestBody List<Map<String, Object>> items) {
+        productoService.descontarStock(items);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/stock/reponer")
+    public ResponseEntity<Void> reponerStock(@RequestBody List<Map<String, Object>> items) {
+        productoService.reponerStock(items);
+        return ResponseEntity.noContent().build();
     }
 
     @DeleteMapping("/{id}")

@@ -52,4 +52,10 @@ public class Producto {
     private String tag;
 
     private Boolean personalizado = false;
+
+    @NotNull(message = "El stock es obligatorio")
+    @Min(value = 0, message = "El stock no puede ser negativo")
+    @Max(value = 100000, message = "El stock no puede superar 100.000")
+    @Column(nullable = false)
+    private Integer stock = 20;
 }
