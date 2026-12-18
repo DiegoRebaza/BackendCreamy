@@ -1,5 +1,9 @@
 --liquibase formatted sql
 
+DROP TABLE IF EXISTS blogs;
+DROP TABLE IF EXISTS blog_parrafos;
+DROP TABLE IF EXISTS mensajes_contacto;
+
 --changeset creamy:001
 CREATE TABLE blogs (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,

@@ -1,6 +1,11 @@
 --liquibase formatted sql
 
+DROP TABLE IF EXISTS pedidos;
+DROP TABLE IF EXISTS pedidos_items;
+DROP TABLE IF EXISTS encargos;
+
 --changeset creamy:001
+
 CREATE TABLE pedidos (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     numero VARCHAR(30) NOT NULL UNIQUE,

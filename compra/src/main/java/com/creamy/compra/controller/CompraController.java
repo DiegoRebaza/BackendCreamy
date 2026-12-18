@@ -7,9 +7,11 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.hateoas.CollectionModel;
 import org.springframework.hateoas.EntityModel;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.springframework.hateoas.server.mvc.WebMvcLinkBuilder.*;
 
@@ -37,8 +39,27 @@ public class CompraController {
 
     // --- PEDIDOS ---
     @PostMapping
-    public EntityModel<Pedido> registrarPedido(@Valid @RequestBody Pedido pedido) {
+    public EntityModel<Pedido> registrarPedido(
+            @RequestHeader(value = "X-User-Email", required = false) String emailToken,
+            @RequestHeader(value = "X-User-Role", required = false) String rol,
+            @Valid @RequestBody Pedido pedido) {
+        // Un cliente siempre compra a su nombre; el admin puede crear pedidos para cualquier usuario
+        boolean esAdmin = rol != null && rol.equalsIgnoreCase("admin");
+        if (!esAdmin && emailToken != null && !emailToken.isBlank()) {
+            pedido.setUsuarioEmail(emailToken);
+        }
         return toPedidoModel(compraService.registrarPedido(pedido));
+    }
+
+    @PatchMapping("/{id}")
+    public EntityModel<Pedido> actualizarPedido(@PathVariable Long id, @RequestBody Map<String, Object> campos) {
+        return toPedidoModel(compraService.actualizarPedido(id, campos));
+    }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> eliminarPedido(@PathVariable Long id) {
+        compraService.eliminarPedido(id);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping

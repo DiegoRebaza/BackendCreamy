@@ -7,6 +7,8 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.hateoas.CollectionModel;
 import org.springframework.hateoas.EntityModel;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -61,8 +63,20 @@ public class ContenidoController {
     }
 
     @PostMapping("/blogs")
+    @ResponseStatus(HttpStatus.CREATED)
     public EntityModel<Blog> crearBlog(@Valid @RequestBody Blog blog) {
         return toBlogModel(contenidoService.crearBlog(blog));
+    }
+
+    @PutMapping("/blogs/{id}")
+    public EntityModel<Blog> actualizarBlog(@PathVariable Long id, @Valid @RequestBody Blog blog) {
+        return toBlogModel(contenidoService.actualizarBlog(id, blog));
+    }
+
+    @DeleteMapping("/blogs/{id}")
+    public ResponseEntity<Void> eliminarBlog(@PathVariable Long id) {
+        contenidoService.eliminarBlog(id);
+        return ResponseEntity.noContent().build();
     }
 
     // --- CONTACTO ---

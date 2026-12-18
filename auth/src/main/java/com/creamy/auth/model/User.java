@@ -22,7 +22,22 @@ public class User {
     @Column(nullable = false)
     private String password;
 
+    // ADMIN | USER
     @Column(nullable = false)
     private String role;
-    
+
+    @Column(length = 50)
+    private String nombre;
+
+    @Column(length = 100)
+    private String apellidos;
+
+    @Column(length = 9)
+    private String run;
+
+    @Column(length = 100)
+    private String comuna;
+
+    @Column(length = 300)
+    private String direccion;
 }

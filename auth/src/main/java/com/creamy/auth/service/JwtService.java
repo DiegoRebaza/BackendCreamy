@@ -20,12 +20,14 @@ public class JwtService {
         return Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
     }
 
-    public String generateToken(String email) {
+    // El gateway lee el claim "role" para decidir si la petición puede entrar a rutas de admin
+    public String generateToken(String email, String role) {
         Date ahora = new Date();
         Date expiration = new Date(ahora.getTime() + 1000 * 60 * 60); // 1 hora
 
         return Jwts.builder()
                 .subject(email)
+                .claim("role", role == null ? "user" : role.toLowerCase())
                 .issuedAt(ahora)
                 .expiration(expiration)
                 .signWith(getKey(), Jwts.SIG.HS512)
@@ -57,6 +59,4 @@ public class JwtService {
             return false;
         }
     }
-
-    
 }

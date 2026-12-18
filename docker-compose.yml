@@ -1,0 +1,97 @@
+# Creamy completo: MySQL + 4 microservicios + API Gateway + frontend (Nginx).
+# Requiere el repo del front clonado al lado de este:  ./BackendCreamy  y  ./PagPasteleriaReact
+# Uso:  cp .env.example .env  (y editar)  ->  docker compose up -d --build
+#
+# Solo el frontend queda publicado (puerto HTTP_PORT). Nginx reenvía /api/* al gateway,
+# así el navegador nunca habla directo con los microservicios ni con MySQL.
+
+x-microservicio: &microservicio
+  restart: unless-stopped
+  environment: &entorno
+    DB_HOST: mysql
+    DB_PORT: 3306
+    DB_USER: root
+    DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Define MYSQL_ROOT_PASSWORD en .env}
+    JWT_SECRET: ${JWT_SECRET:?Define JWT_SECRET en .env}
+    SHOW_SQL: "false"
+    TZ: America/Santiago
+    JAVA_OPTS: ${JAVA_OPTS:--XX:MaxRAMPercentage=70 -XX:+UseSerialGC -Xss512k}
+  depends_on:
+    mysql:
+      condition: service_healthy
+  mem_limit: ${MEM_SERVICIO:-512m}
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Define MYSQL_ROOT_PASSWORD en .env}
+      TZ: America/Santiago
+    command: ["--innodb-buffer-pool-size=128M", "--max-connections=100"]
+    volumes:
+      - mysql_datos:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    mem_limit: 768m
+
+  auth:
+    <<: *microservicio
+    build: ./auth
+
+  producto:
+    <<: *microservicio
+    build: ./producto
+
+  compra:
+    <<: *microservicio
+    build: ./compra
+    environment:
+      <<: *entorno
+      PRODUCTO_URL: http://producto:9081
+    depends_on:
+      mysql:
+        condition: service_healthy
+      producto:
+        condition: service_started
+
+  contenido:
+    <<: *microservicio
+    build: ./contenido
+
+  gateway:
+    build: ./gateway
+    restart: unless-stopped
+    environment:
+      JWT_SECRET: ${JWT_SECRET:?Define JWT_SECRET en .env}
+      AUTH_URL: http://auth:9080
+      PRODUCTO_URL: http://producto:9081
+      COMPRA_URL: http://compra:9082
+      CONTENIDO_URL: http://contenido:9083
+      FRONTEND_URL: ${PUBLIC_URL:-http://localhost}
+      GATEWAY_URL: ${PUBLIC_URL:-http://localhost}
+      TZ: America/Santiago
+      JAVA_OPTS: ${JAVA_OPTS:--XX:MaxRAMPercentage=70 -XX:+UseSerialGC -Xss512k}
+    depends_on: [auth, producto, compra, contenido]
+    mem_limit: ${MEM_SERVICIO:-512m}
+    # Descomenta para ver Swagger/gateway directo en el puerto 8080 (abre también el puerto en AWS)
+    # ports:
+    #   - "8080:8080"
+
+  frontend:
+    build:
+      context: ../PagPasteleriaReact
+      args:
+        VITE_API_URL: /api
+    restart: unless-stopped
+    depends_on: [gateway]
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    mem_limit: 128m
+
+volumes:
+  mysql_datos:

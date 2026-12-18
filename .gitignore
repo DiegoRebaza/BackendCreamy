@@ -1,0 +1,6 @@
+
+# Variables de despliegue (secretos)
+.env
+
+# Configuración real del despliegue en AWS (IPs y claves)
+aws/creamy.env
