@@ -1,128 +1,184 @@
-# Despliegue de Creamy en AWS (EC2 + Docker Compose)
+# Despliegue de Creamy en AWS
 
-Todo el sistema corre en **una instancia EC2** con Docker Compose:
+Creamy corre en **6 instancias EC2**, una por servicio, y cada una ejecuta su servicio en Docker:
 
 ```
-Navegador ──HTTP:80──▶ frontend (Nginx: React compilado)
-                          │  /api/*  ──▶ gateway:8080 ──▶ auth:9080       ─┐
-                          │                         ├──▶ producto:9081 ──┼──▶ mysql:3306
-                          │                         ├──▶ compra:9082   ──┤   (volumen persistente)
-                          │                         └──▶ contenido:9083 ─┘
-                          └─ producto ──HTTPS──▶ mindicador.cl (API externa)
+Navegador ──HTTP:80──▶ Frontend (Nginx)
+                          │ /api/*  (IP privada)
+                          ▼
+                       Gateway :8080 ──▶ Auth y DB :9080 ──▶ MySQL :3306 (misma instancia)
+                                     ├─▶ Producto  :9081 ──▶ MySQL  ──▶ mindicador.cl (API externa)
+                                     ├─▶ Compra    :9082 ──▶ MySQL  ──▶ Producto :9081 (stock)
+                                     └─▶ Contenido :9083 ──▶ MySQL
 ```
 
-- Solo el puerto **80** queda abierto a internet. MySQL, los microservicios y el gateway
-  solo se ven entre contenedores.
-- El front llama a `/api/...` en su mismo dominio, así que **no hay que recompilar el front
-  si cambia la IP** de la instancia y no hay problemas de CORS.
+- El navegador solo habla con el **Frontend**. Nginx reenvía `/api/*` al gateway por la red interna de AWS,
+  así que no hay problemas de CORS y no hay que recompilar el front si cambia una IP pública.
+- Entre instancias se usan las **IP privadas** (172.31.x.x), que no cambian al detener e iniciar el laboratorio.
+- Todo se instala con un solo script: [`aws/desplegar.sh`](aws/desplegar.sh).
+
+> Si prefieres todo en **una sola instancia** (t3.medium), revisa la sección
+> [Alternativa: una sola instancia](#alternativa-una-sola-instancia) al final.
 
 ---
 
-## 1. Crear la instancia
+## 1. Grupos de seguridad
 
-| Opción | Valor recomendado |
-|---|---|
-| AMI | Ubuntu Server 24.04 LTS |
-| Tipo | **t3.medium** (2 vCPU, 4 GB). Son 5 JVM + MySQL; una t2.micro (1 GB) no alcanza |
-| Disco | 20 GB gp3 |
-| Par de claves | Crea uno y guarda el `.pem` |
-| Security group | SSH 22 solo desde *Mi IP* · HTTP 80 desde `0.0.0.0/0` |
+| Grupo | Instancias | Reglas de entrada necesarias |
+|---|---|---|
+| `creamy-frontend-sg` | Frontend | HTTP 80 desde `0.0.0.0/0` · SSH 22 |
+| `creamy-gateway-sg` | Gateway | TCP 8080 desde `0.0.0.0/0` (o mejor, desde `creamy-frontend-sg`) · SSH 22 |
+| `creamy-mysql-sg` | Auth y DB | TCP 9080 desde la VPC `172.31.0.0/16` · MySQL 3306 desde `creamy-microservicios-sg` · SSH 22 |
+| `creamy-microservicios-sg` | Producto, Compra, Contenido | TCP 9081-9084 desde `creamy-gateway-sg` · **TCP 9081 desde `creamy-microservicios-sg`** · SSH 22 |
 
-Si usas **AWS Academy Learner Lab**: la instancia se apaga al cerrar el laboratorio y la IP
-pública cambia al volver a encenderla. Los contenedores vuelven a levantarse solos
-(`restart: unless-stopped`) y, como el front usa `/api`, el sitio sigue funcionando con la IP
-nueva. Si quieres una IP fija, asocia una **IP elástica**.
+**La regla en negrita es nueva y obligatoria.** Al comprar, *compra* llama directo a *producto* para
+descontar el stock. Sin esa regla, AWS bloquea la llamada y el checkout responde
+"El servicio de productos no está disponible".
 
-## 2. Instalar Docker en la instancia
+Para agregarla: *EC2 › Grupos de seguridad › creamy-microservicios-sg › Editar reglas de entrada ›
+Agregar regla*. Tipo **TCP personalizado**, puerto **9081**, origen **creamy-microservicios-sg**
+(el mismo grupo).
+
+Recomendaciones opcionales:
+- Cambia el origen del puerto 8080 del gateway a `creamy-frontend-sg`. El sitio y Swagger
+  (`http://IP-frontend/swagger-ui.html`) siguen funcionando a través del frontend, y la API deja de
+  estar expuesta directamente.
+- Cambia el origen de SSH 22 a *Mi IP*.
+- Las reglas de **salida** deben permitir todo el tráfico (lo normal). Las instancias descargan Docker,
+  el código y la API de divisas.
+
+## 2. Subir el código a GitHub
+
+Las instancias descargan el código desde GitHub, así que primero **haz commit y push** de ambos repos
+(backend y frontend) a la rama que vayas a desplegar.
+
+## 3. Preparar el archivo de configuración
+
+En tu computador, copia `aws/creamy.env.example` como `creamy.env` y complétalo:
+
+- `IP_*`: la **IPv4 privada** de cada instancia (*EC2 › Instancias ›* selecciona la instancia ›
+  *Dirección IPv4 privada*). `IP_AUTH` e `IP_DB` son la misma IP: la de "Auth y DB".
+- `URL_PUBLICA`: `http://` + la IP elástica del Frontend.
+- `MYSQL_ROOT_PASSWORD`: una clave nueva. Si vas a **reutilizar la base del despliegue anterior**,
+  usa la clave que tenía.
+- `JWT_SECRET`: genera una con `openssl rand -hex 48`. No uses la de desarrollo, porque está en GitHub.
+
+Vas a usar **el mismo `creamy.env` en las 6 instancias**. Nunca lo subas a GitHub; ya está en `.gitignore`.
+
+## 4. En cada instancia: limpiar lo anterior y desplegar
+
+Hazlo en este orden: **Auth y DB → Producto → Compra → Contenido → Gateway → Frontend**.
+
+Conéctate a cada instancia por SSH (o *EC2 Instance Connect*) y ejecuta:
 
 ```bash
-ssh -i creamy.pem ubuntu@IP-PUBLICA
+# 1) Borrar las carpetas del despliegue anterior (revisa primero qué hay)
+ls ~
+rm -rf ~/BackendCreamy ~/PagPasteleriaReact      # ajusta los nombres a lo que muestre "ls"
 
-sudo apt update && sudo apt install -y ca-certificates curl git
-curl -fsSL https://get.docker.com | sudo sh
-sudo usermod -aG docker ubuntu
-exit   # vuelve a entrar para que el grupo docker tenga efecto
-```
-
-## 3. Clonar los dos repos uno al lado del otro
-
-```bash
-mkdir creamy && cd creamy
+# 2) Descargar el código nuevo
+sudo dnf install -y git || sudo apt-get install -y git
 git clone -b <rama> https://github.com/DiegoRebaza/BackendCreamy.git
-git clone -b <rama> https://github.com/anjaraz23/PagPasteleriaReact.git
-cd BackendCreamy
+git clone -b <rama> https://github.com/anjaraz23/PagPasteleriaReact.git   # solo en la instancia Frontend
+
+# 3) Crear la configuración (pega el contenido de tu creamy.env y guarda con Ctrl+O, Enter, Ctrl+X)
+nano ~/BackendCreamy/aws/creamy.env
+
+# 4) Desplegar el servicio de ESTA instancia
+cd ~/BackendCreamy/aws
+bash desplegar.sh auth          # en "Auth y DB"
+bash desplegar.sh producto      # en "Producto"
+bash desplegar.sh compra        # en "Compra"
+bash desplegar.sh contenido     # en "Contenido"
+bash desplegar.sh gateway       # en "Gateway"
+bash desplegar.sh frontend      # en "Frontend"
 ```
 
-La carpeta debe quedar así (el compose busca el front en `../PagPasteleriaReact`):
+El script hace todo lo demás:
 
-```
-creamy/
-├── BackendCreamy/        ← aquí está docker-compose.yml
-└── PagPasteleriaReact/
-```
+1. Instala Docker si falta y crea 2 GB de swap. Las t3.micro tienen 1 GB de RAM y, sin swap, la
+   compilación con Maven termina en "Killed".
+2. **Borra el despliegue anterior**: todos los contenedores, las imágenes y la caché de Docker de la
+   instancia. Solo conserva el contenedor de **MySQL**, para no perder los datos.
+3. Compila el servicio desde el código descargado.
+4. Lo levanta con la configuración de `creamy.env` y se reinicia solo si la instancia se reinicia.
+5. Espera a que responda y avisa si algo falla, mostrando los logs.
 
-## 4. Configurar los secretos
+La primera vez tarda entre 5 y 10 minutos por instancia, porque descarga las dependencias de Maven.
+
+**Base de datos.** En "Auth y DB", el script reutiliza el MySQL que ya esté corriendo en Docker y
+Liquibase aplica solo los cambios nuevos: stock, quitar región y los blogs y productos nuevos. Si
+prefieres empezar de cero con los datos iniciales, ejecuta:
 
 ```bash
-cp .env.example .env
-nano .env
+bash desplegar.sh auth --base-nueva     # borra la base de datos y la vuelve a crear
 ```
 
-- `MYSQL_ROOT_PASSWORD`: una clave nueva.
-- `JWT_SECRET`: genera una con `openssl rand -hex 48`. **No uses la de desarrollo**, porque
-  está en el repositorio.
-- `PUBLIC_URL`: `http://IP-PUBLICA` (o tu dominio).
+Si un puerto quedó ocupado por algo instalado fuera de Docker (un `java -jar` antiguo, Nginx o MySQL
+instalado con `dnf` o `apt`), el script se detiene y te dice qué proceso lo ocupa y cómo detenerlo.
 
-El `.env` está en `.gitignore`: nunca lo subas a GitHub.
+## 5. Probar
 
-## 5. Levantar todo
+1. Abre `http://IP-elástica-del-Frontend`: deben cargar los productos y el blog.
+2. Entra con `admincreamy@gmail.com` y **cámbiale la contraseña** en *Administrar usuarios*. La
+   contraseña inicial está en el repositorio.
+3. Haz una compra de prueba: el stock del producto debe bajar. Eso confirma que funciona la regla
+   9081 entre *compra* y *producto*.
+4. El selector "Ver precios en" debe cargar USD, EUR y UF. Eso confirma que *producto* sale a internet.
+
+## Actualizar a una versión nueva
+
+En cada instancia que cambió:
 
 ```bash
-docker compose up -d --build     # la primera vez tarda ~10 min (descarga Maven y npm)
-docker compose ps                # todos deben quedar "running" / "healthy"
-docker compose logs -f gateway   # Ctrl+C para salir
+cd ~/BackendCreamy && git pull                 # en Frontend: también cd ~/PagPasteleriaReact && git pull
+cd aws && bash desplegar.sh <servicio>
 ```
 
-Liquibase crea las 4 bases de datos, las tablas y los datos iniciales en el primer arranque.
-
-Abre `http://IP-PUBLICA` en el navegador. Swagger del gateway: `http://IP-PUBLICA/swagger-ui.html`.
-
-## 6. Después del primer despliegue
-
-1. Entra con el admin inicial (`admincreamy@gmail.com`) y **cámbiale la contraseña** desde
-   *Administrar usuarios → Editar*. La contraseña inicial está en el repositorio.
-2. Revisa que el catálogo muestre stock y que el selector "Ver precios en" cargue
-   (eso confirma que la instancia sale a internet hacia mindicador.cl).
-
-## Operación diaria
+## Comandos útiles
 
 | Tarea | Comando |
 |---|---|
-| Actualizar a la última versión | `git -C ../PagPasteleriaReact pull && git pull && docker compose up -d --build` |
-| Ver logs de un servicio | `docker compose logs -f compra` |
-| Reiniciar un servicio | `docker compose restart producto` |
-| Detener todo (sin borrar datos) | `docker compose down` |
-| Respaldo de la base de datos | `docker compose exec mysql sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --all-databases' > respaldo.sql` |
-| Borrar todo **incluidos los datos** | `docker compose down -v` |
+| Ver si está corriendo | `sudo docker ps` |
+| Ver los logs | `sudo docker logs -f creamy-<servicio>` |
+| Reiniciar | `sudo docker restart creamy-<servicio>` |
+| Respaldo de la base (en Auth y DB) | `sudo docker exec creamy-mysql sh -c 'mysqldump -uroot -p"$MYSQL_ROOT_PASSWORD" --all-databases' > respaldo.sql` |
+| Memoria disponible | `free -h` |
 
 ## Problemas comunes
 
-- **Un servicio se reinicia en bucle con `OutOfMemoryError` o la instancia se congela**:
-  falta memoria. Usa una t3.medium, o agrega swap en una t3.small:
-  `sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile`.
-- **El sitio carga pero no aparecen productos**: `docker compose logs gateway producto`.
-  Los microservicios tardan ~1 minuto en arrancar después de MySQL.
-- **"Token JWT no proporcionado" o sesión que se cierra sola**: el `JWT_SECRET` debe ser el
-  mismo para auth y gateway (el compose ya lo comparte desde `.env`).
-- **No cargan los precios en dólares/euros**: el security group debe permitir el tráfico de
-  salida (por defecto lo permite). El resto del sitio funciona igual.
+| Síntoma | Causa probable |
+|---|---|
+| El sitio carga pero sin productos, o muestra "El servidor no está disponible" | El gateway o un servicio aún está arrancando (tardan ~1 minuto), o `IP_GATEWAY` está mal. Revisa `sudo docker logs creamy-gateway`. |
+| Al comprar: "El servicio de productos no está disponible" | Falta la regla **9081 desde creamy-microservicios-sg**, o `IP_PRODUCTO` está mal. |
+| Un servicio se reinicia en bucle con `Communications link failure` | No llega a MySQL: revisa `IP_DB`, la regla 3306 y que el contenedor `creamy-mysql` esté corriendo. |
+| `Access denied for user 'root'` | `MYSQL_ROOT_PASSWORD` no coincide con la de la base existente. Corrígela o usa `--base-nueva`. |
+| `Validation Failed ... checksum` al iniciar | La base tiene un historial de Liquibase distinto al del código. Usa `bash desplegar.sh auth --base-nueva`. |
+| La sesión se cierra sola o el login falla con 401 | `JWT_SECRET` distinto entre la instancia Auth y la del Gateway. Debe ser el mismo `creamy.env`. |
+| La compilación termina en `Killed` | Falta de memoria. El script crea swap; revisa `free -h`. |
+
+---
+
+## Alternativa: una sola instancia
+
+Para levantar todo en **una instancia t3.medium** (4 GB) con Docker Compose, con los dos repos
+clonados uno al lado del otro:
+
+```bash
+cd BackendCreamy
+cp .env.example .env && nano .env      # MYSQL_ROOT_PASSWORD, JWT_SECRET, PUBLIC_URL
+docker compose up -d --build
+```
+
+Así queda abierto solo el puerto 80. MySQL y los microservicios se comunican por la red interna de
+Docker.
 
 ## Variables de entorno de los microservicios
 
-Todas tienen valor por defecto para desarrollo local (`build.bat` y `mvnw spring-boot:run`
-siguen funcionando sin configurar nada).
+Todas tienen un valor por defecto para desarrollo local, así que `build.bat` sigue funcionando sin
+configurar nada.
 
-| Variable | Servicios | Local por defecto |
+| Variable | Servicios | Valor local por defecto |
 |---|---|---|
 | `DB_HOST`, `DB_PORT` | auth, producto, compra, contenido | `localhost`, `3306` |
 | `DB_USER`, `DB_PASSWORD` | auth, producto, compra, contenido | `root`, vacío |
@@ -132,4 +188,5 @@ siguen funcionando sin configurar nada).
 | `FRONTEND_URL` | gateway (CORS) | `http://localhost:5173` |
 | `SHOW_SQL` | auth, producto, compra, contenido | `true` |
 | `MINDICADOR_URL` | producto | `https://mindicador.cl/api` |
-| `JAVA_OPTS` | todos | `-XX:MaxRAMPercentage=70 -XX:+UseSerialGC` |
+| `JAVA_OPTS` | todos | límites de memoria de Java |
+| `GATEWAY_URL`, `NGINX_RESOLVER` | frontend (Nginx) | `http://gateway:8080`, `127.0.0.11` |

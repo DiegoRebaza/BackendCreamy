@@ -109,6 +109,10 @@ public class JwtAuthFilter extends AbstractGatewayFilterFactory<JwtAuthFilter.Co
         // Pedidos: listar todos, cambiar estado o eliminar
         if (path.equals("/compras") && method == HttpMethod.GET) return true;
         if (path.matches("/compras/\\d+") && method != HttpMethod.GET) return true;
+        // Blog: cualquiera lo lee, solo el admin publica, edita o elimina
+        if (path.startsWith("/contenido/blogs") && method != HttpMethod.GET) return true;
+        // Mensajes del formulario de contacto: solo el admin los lee
+        if (path.startsWith("/contenido/contacto") && method == HttpMethod.GET) return true;
         return false;
     }
 

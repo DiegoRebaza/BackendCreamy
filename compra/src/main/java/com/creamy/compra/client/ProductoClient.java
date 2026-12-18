@@ -4,10 +4,12 @@ import com.creamy.compra.exception.BadRequestException;
 import com.creamy.compra.model.PedidoItem;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -18,7 +20,12 @@ public class ProductoClient {
     private final RestClient http;
 
     public ProductoClient(@Value("${producto.url:http://localhost:9081}") String productoUrl) {
-        this.http = RestClient.builder().baseUrl(productoUrl).build();
+        // Con tiempos límite: si producto no responde (caído o bloqueado por un grupo de seguridad)
+        // la compra falla en segundos con un mensaje claro, en vez de quedar esperando minutos
+        SimpleClientHttpRequestFactory tiempos = new SimpleClientHttpRequestFactory();
+        tiempos.setConnectTimeout(Duration.ofSeconds(3));
+        tiempos.setReadTimeout(Duration.ofSeconds(10));
+        this.http = RestClient.builder().baseUrl(productoUrl).requestFactory(tiempos).build();
     }
 
     public void descontar(List<PedidoItem> items) {
